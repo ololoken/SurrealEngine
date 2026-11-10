@@ -8,6 +8,7 @@
 
 void UListWindow::InitWindow()
 {
+	bIsSelectable() = true;
 	focusLine() = -1;
 	anchorLine() = -1;
 	lastIndex() = -1;
@@ -131,7 +132,7 @@ std::string UListWindow::GetField(int rowId, int colIndex)
 	int rowIndex = RowIdToIndex(rowId);
 	if (rowIndex == -1)
 		return {};
-	if (colIndex < 0 || items[rowIndex].cells.size() >= (size_t)colIndex)
+	if (colIndex < 0 || (size_t)colIndex >= items[rowIndex].cells.size())
 		return {};
 	return items[rowIndex].cells[colIndex];
 }
@@ -545,7 +546,7 @@ void UListWindow::CheckAutoExpandColumns()
 	if (!font)
 		return;
 
-	auto gc = UObject::Cast<UGC>(GetGC());
+	auto gc = GetGC();
 	gc->SetFont(font);
 
 	float margin = colMargin();
