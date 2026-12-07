@@ -59,6 +59,7 @@
 #include "VM/ScriptCall.h"
 #include "Video/VideoPlayer.h"
 #include "Utils/Convert.h"
+#include "Utils/UTF8Reader.h"
 #include <chrono>
 #include <set>
 #ifdef __EMSCRIPTEN__
@@ -97,6 +98,9 @@ Engine::Engine(GameLaunchInfo launchinfo) : LaunchInfo(launchinfo)
 		dxgc->Canvas() = canvas;
 		dxSaveInfo = UObject::Cast<UDXSaveInfo>(transientpkg->NewObject("DeusExSaveInfo", deusExPackage->GetClass("DeusExSaveInfo"), ObjectFlags::Transient));
 		dxConMissionList = UObject::Cast<UConversationMissionList>(packages->GetPackage("DeusExConText")->GetUObject("ConversationMissionList", "ConMissionList"));
+
+		// Console is blocked unless cheats are enabled! (well, sort of. They implemented it so badly you can still get there via Say and TeamSay...)
+		deusExPackage->GetClass("JCDentonMale")->GetDefaultObject<UPlayerPawnExt>()->bCheatsEnabled() = true;
 	}
 
 	std::string consolestr = packages->GetIniValue("system", "Engine.Engine", "Console");
@@ -104,6 +108,7 @@ Engine::Engine(GameLaunchInfo launchinfo) : LaunchInfo(launchinfo)
 	std::string consolecls = consolestr.substr(consolestr.find('.') + 1);
 	console = UObject::Cast<UConsole>(transientpkg->NewObject("console", packages->GetPackage(consolepkg)->GetClass(consolecls), ObjectFlags::Transient));
 
+	console->TopLine() = 64;
 	console->Viewport() = viewport;
 	canvas->Viewport() = viewport;
 	viewport->Console() = console;
@@ -1085,9 +1090,9 @@ float Engine::CalcTimeElapsed()
 std::string Engine::ParseClassName(std::string className)
 {
 	// Workaround for broken unrealscript code referencing windrv.windowsclient directly
-	if (className == "windrv.windowsclient")
+	if (StrTools::equals_ignore_case(className, "windrv.windowsclient"))
 	{
-		className = "ini:Engine.ViewportManager";
+		className = "ini:Engine.Engine.ViewportManager";
 	}
 
 	if (className.size() < 4 || className.substr(0, 4) != "ini:")
@@ -1555,6 +1560,14 @@ void Engine::LoadKeybindings()
 			}
 		}
 	}
+
+	if (LaunchInfo.IsDeusEx())
+	{
+		// Bind the tilde key to the console if it isn't bound to anything else
+		auto& binding = keybindings[keynames[IK_Tilde]];
+		if (binding.empty())
+			binding = "Type";
+	}
 }
 
 void Engine::UpdateInput(float timeElapsed)
@@ -1751,10 +1764,30 @@ void Engine::OnWindowRawMouseMove(int dx, int dy)
 	MouseMoveY += dy;
 }
 
-void Engine::OnWindowKeyChar(std::string chars)
+void Engine::OnWindowKeyChar(std::string utf8chars)
 {
 	if (playingAvi)
 		return;
+
+	std::string chars;
+	chars.reserve(utf8chars.size());
+	UTF8Reader reader(utf8chars.data(), utf8chars.size());
+	while (!reader.is_end())
+	{
+		// UE1 expects ISO-8859-1 or something along those lines.
+		unsigned int codepoint = reader.character();
+
+		if (LaunchInfo.IsDeusEx())
+		{
+			if (codepoint == 0xa7) // Map danish key below escape to shift+tilde on a US keyboard layout
+				codepoint = 0x7e;
+		}
+
+		if (codepoint < 256)
+			chars.push_back(codepoint);
+
+		reader.next();
+	}
 
 	if (engine->dxRootWindow && engine->dxRootWindow->OnWindowKeyChar(chars))
 	{
@@ -1837,12 +1870,6 @@ void Engine::Key(std::string key)
 {
 	if (Frame::RunState != FrameRunState::Running || playingAvi)
 		return;
-
-	if (LaunchInfo.IsDeusEx() && key == "~" && window->GetKeyState(IK_Shift))
-	{
-		// Did they REALLY hack UE1 to do something as lame as this??
-		console->GotoState("Typing", {});
-	}
 
 	for (char c : key)
 	{
