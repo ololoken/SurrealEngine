@@ -171,7 +171,7 @@ void WebGLRenderDevice::ResizeSceneBuffers(int width, int height)
 		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer->Handle);
 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color->Handle, 0);
 		if (depth)
-			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth->Handle, 0);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depth->Handle, 0);
 		ThrowIfWebGLError((std::string("Creating ") + name + " failed").c_str());
 		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
 		if (status != GL_FRAMEBUFFER_COMPLETE)
@@ -182,7 +182,7 @@ void WebGLRenderDevice::ResizeSceneBuffers(int width, int height)
 
 	SceneBuffers.DepthBuffer = std::make_shared<WebGLTexture2D>();
 	glBindTexture(GL_TEXTURE_2D, SceneBuffers.DepthBuffer->Handle);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, SceneBuffers.Width, SceneBuffers.Height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, SceneBuffers.Width, SceneBuffers.Height, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 	ThrowIfWebGLError("glTexImage2D(SceneBuffers.DepthBuffer) failed");
 
@@ -221,8 +221,10 @@ void WebGLRenderDevice::CreateScenePass()
 	ScenePass.VertexShader = CreateVertexShader("ScenePass.VertexShader", "shaders/Scene.vert");
 	ScenePass.FragmentShader = CreateFragmentShader("ScenePass.PixelShader", "shaders/Scene.frag");
 	ScenePass.FragmentShaderAlphaTest = CreateFragmentShader("ScenePass.PixelShaderAlphaTest", "shaders/Scene.frag", { "ALPHATEST" });
+	ScenePass.FragmentShaderDepthClear = CreateFragmentShader("ScenePass.PixelShaderDepthClear", "shaders/Scene.frag", { "DEPTHCLEAR" });
 	ScenePass.ShaderProgram = CreateProgram("ScenePass.ShaderProgram", ScenePass.VertexShader, ScenePass.FragmentShader);
 	ScenePass.ShaderProgramAlphaTest = CreateProgram("ScenePass.ShaderProgramAlphaTest", ScenePass.VertexShader, ScenePass.FragmentShaderAlphaTest);
+	ScenePass.ShaderProgramDepthClear = CreateProgram("ScenePass.ShaderProgramDepthClear", ScenePass.VertexShader, ScenePass.FragmentShaderDepthClear);
 
 	CreateSceneSamplers();
 
@@ -291,6 +293,12 @@ void WebGLRenderDevice::CreateScenePass()
 			depthStencilDesc.DepthWriteMask = true;
 		else
 			depthStencilDesc.DepthWriteMask = false;
+		depthStencilDesc.StencilEnable = true;
+		depthStencilDesc.StencilMask = 0xff;
+		depthStencilDesc.StencilFunc = GL_EQUAL;
+		depthStencilDesc.StencilPassOp = GL_KEEP;
+		depthStencilDesc.StencilFailOp = GL_KEEP;
+		depthStencilDesc.StencilDepthFailOp = GL_KEEP;
 		ScenePass.Pipelines[i].DepthStencilState = CreateDepthStencilState(depthStencilDesc);
 
 		if ((i & 16) || i == 32) // PF_Masked or PF_SubpixelFont
@@ -336,6 +344,32 @@ void WebGLRenderDevice::CreateScenePass()
 			ScenePass.PointPipeline[i].MinDepth = 0.0f;
 			ScenePass.PointPipeline[i].MaxDepth = 0.1f;
 		}
+	}
+
+	// Portal stencil: increment/decrement the mask, then clear depth inside it.
+	for (int i = 0; i < 3; i++)
+	{
+		WebGLBlendDesc blendDesc = {};
+		blendDesc.BlendEnable = false;
+		blendDesc.RenderTargetWriteMask = false;
+		ScenePass.StencilPipelines[i].BlendState = CreateBlendState(blendDesc);
+
+		WebGLDepthStencilDesc depthStencilDesc = {};
+		depthStencilDesc.DepthEnable = true;
+		depthStencilDesc.DepthFunc = (i == 0) ? GL_LEQUAL : GL_ALWAYS;
+		depthStencilDesc.DepthWriteMask = (i != 0);
+
+		static const GLenum stencilOps[] = { GL_INCR, GL_DECR, GL_KEEP };
+		depthStencilDesc.StencilEnable = true;
+		depthStencilDesc.StencilMask = 0xff;
+		depthStencilDesc.StencilFunc = GL_EQUAL;
+		depthStencilDesc.StencilPassOp = stencilOps[i];
+		depthStencilDesc.StencilFailOp = GL_KEEP;
+		depthStencilDesc.StencilDepthFailOp = GL_KEEP;
+		ScenePass.StencilPipelines[i].DepthStencilState = CreateDepthStencilState(depthStencilDesc);
+
+		ScenePass.StencilPipelines[i].ShaderProgram = i < 2 ? ScenePass.ShaderProgram.get() : ScenePass.ShaderProgramDepthClear.get();
+		ScenePass.StencilPipelines[i].PrimitiveTopology = GL_TRIANGLES;
 	}
 
 	ScenePass.VertexBuffer = CreateBuffer(GL_ARRAY_BUFFER, GL_STREAM_DRAW, nullptr, SceneVertexBufferSize * sizeof(WebGLSceneVertex), "ScenePass.VertexBuffer");
@@ -430,10 +464,17 @@ void WebGLRenderDevice::ReleaseScenePass()
 	ScenePass.RasterizerState.reset();
 	ScenePass.ShaderProgram.reset();
 	ScenePass.ShaderProgramAlphaTest.reset();
+	ScenePass.ShaderProgramDepthClear.reset();
 	ScenePass.FragmentShader.reset();
 	ScenePass.FragmentShaderAlphaTest.reset();
+	ScenePass.FragmentShaderDepthClear.reset();
 	ReleaseSceneSamplers();
 	for (auto& pipeline : ScenePass.Pipelines)
+	{
+		pipeline.BlendState.reset();
+		pipeline.DepthStencilState.reset();
+	}
+	for (auto& pipeline : ScenePass.StencilPipelines)
 	{
 		pipeline.BlendState.reset();
 		pipeline.DepthStencilState.reset();
@@ -909,10 +950,12 @@ void WebGLRenderDevice::Lock(vec4 InFlashScale, vec4 InFlashFog, vec4 ScreenClea
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glDepthMask(GL_TRUE);
 	glEnable(GL_DEPTH_TEST);
+	glEnable(GL_STENCIL_TEST);
 
 	glClearColor(ScreenClear.x, ScreenClear.y, ScreenClear.z, ScreenClear.w);
 	glClearDepthf(1.0f);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glClearStencil(0);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
 	BindVertexArray(ScenePass.InputLayout->Handle);
 
@@ -1126,7 +1169,7 @@ void WebGLRenderDevice::SetHitLocation()
 	SetBufferData(GL_UNIFORM_BUFFER, GL_STREAM_DRAW, ScenePass.ConstantBuffer.get(), &SceneConstants, sizeof(WebGLScenePushConstants));
 }
 
-void WebGLRenderDevice::DrawComplexSurface(SceneNode* Frame, SurfaceInfo& Surface, SurfaceFacet& Facet)
+void WebGLRenderDevice::DrawComplexSurface(SurfaceInfo& Surface, SurfaceFacet& Facet)
 {
 	uint32_t PolyFlags = ApplyPrecedenceRules(Surface.PolyFlags);
 
@@ -1234,7 +1277,57 @@ void WebGLRenderDevice::DrawComplexSurfaceFaces(const ComplexSurfaceInfo& info)
 	}
 }
 
-void WebGLRenderDevice::DrawGouraudPolygon(SceneNode* Frame, TextureInfo& Info, const GouraudVertex* Pts, int NumPts, uint32_t PolyFlags)
+void WebGLRenderDevice::DrawStencilPolygon(StencilPolygonType type, const vec3* Pts, int NumPts)
+{
+	if (NumPts < 3) return;
+
+	SetPipeline(&ScenePass.StencilPipelines[(int)type]);
+	SetDescriptorSet(0);
+
+	auto alloc = ReserveVertices(NumPts, (NumPts - 2) * 3);
+	if (alloc.vptr)
+	{
+		WebGLSceneVertex* vptr = alloc.vptr;
+		uint32_t* iptr = alloc.iptr;
+		uint32_t vpos = alloc.vpos;
+
+		WebGLSceneVertex* vertex = vptr;
+		for (int i = 0; i < NumPts; i++)
+		{
+			const vec3* P = Pts + i;
+			vertex->Flags = 0;
+			vertex->Position.x = P->x;
+			vertex->Position.y = P->y;
+			vertex->Position.z = P->z;
+			vertex->TexCoord.s = 0.0f;
+			vertex->TexCoord.t = 0.0f;
+			vertex->TexCoord2.s = 0.0f;
+			vertex->TexCoord2.t = 0.0f;
+			vertex->TexCoord3.s = 0.0f;
+			vertex->TexCoord3.t = 0.0f;
+			vertex->TexCoord4.s = 0.0f;
+			vertex->TexCoord4.t = 0.0f;
+			vertex->Color.r = 1.0f;
+			vertex->Color.g = 1.0f;
+			vertex->Color.b = 1.0f;
+			vertex->Color.a = 1.0f;
+			vertex++;
+		}
+
+		uint32_t vstart = vpos;
+		uint32_t vcount = NumPts;
+		for (uint32_t i = vstart + 2; i < vstart + vcount; i++)
+		{
+			*(iptr++) = vstart;
+			*(iptr++) = i - 1;
+			*(iptr++) = i;
+		}
+
+		UseVertices(NumPts, (NumPts - 2) * 3);
+	}
+}
+
+void WebGLRenderDevice::DrawGouraudPolygon(TextureInfo& Info, const GouraudVertex* Pts, int NumPts, uint32_t PolyFlags)
 {
 	if (NumPts < 3) return; // This can apparently happen!!
 
@@ -1306,7 +1399,7 @@ void WebGLRenderDevice::DrawGouraudPolygon(SceneNode* Frame, TextureInfo& Info, 
 	Stats.GouraudPolygons++;
 }
 
-void WebGLRenderDevice::DrawTile(SceneNode* Frame, TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags)
+void WebGLRenderDevice::DrawTile(TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags)
 {
 	PolyFlags = ApplyPrecedenceRules(PolyFlags);
 
@@ -1356,6 +1449,7 @@ void WebGLRenderDevice::DrawTile(SceneNode* Frame, TextureInfo& Info, float X, f
 
 		float rfx2z = RFX2 * Z;
 		float rfy2z = RFY2 * Z;
+		auto Frame = CurrentFrame;
 		X -= Frame->FX2;
 		Y -= Frame->FY2;
 		XL += X;
@@ -1396,10 +1490,11 @@ vec4 WebGLRenderDevice::ApplyInverseGamma(vec4 color)
 	return vec4(pow(color.r, gammaRed), pow(color.g, gammaGreen), pow(color.b, gammaBlue), color.a);
 }
 
-void WebGLRenderDevice::Draw3DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
+void WebGLRenderDevice::Draw3DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
 {
 	if (IsOrtho)
 	{
+		auto Frame = CurrentFrame;
 		P1.x = (P1.x) / Frame->Zoom + Frame->FX2;
 		P1.y = (P1.y) / Frame->Zoom + Frame->FY2;
 		P1.z = 1;
@@ -1409,11 +1504,11 @@ void WebGLRenderDevice::Draw3DLine(SceneNode* Frame, vec4 Color, uint32_t LineFl
 
 		if (std::abs(P2.x - P1.x) + std::abs(P2.y - P1.y) >= 0.2)
 		{
-			Draw2DLine(Frame, Color, LineFlags, P1, P2);
+			Draw2DLine(Color, LineFlags, P1, P2);
 		}
 		else if (IsOrthoLowDetail)
 		{
-			Draw2DPoint(Frame, Color, LINE_None, P1.x - 1, P1.y - 1, P1.x + 1, P1.y + 1, P1.z);
+			Draw2DPoint(Color, LINE_None, P1.x - 1, P1.y - 1, P1.x + 1, P1.y + 1, P1.z);
 		}
 	}
 	else
@@ -1441,7 +1536,7 @@ void WebGLRenderDevice::Draw3DLine(SceneNode* Frame, vec4 Color, uint32_t LineFl
 	}
 }
 
-void WebGLRenderDevice::Draw2DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
+void WebGLRenderDevice::Draw2DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2)
 {
 	bool occlude = !!(LineFlags & LINE_DepthCued);
 	SetPipeline(&ScenePass.LinePipeline[occlude]);
@@ -1455,6 +1550,7 @@ void WebGLRenderDevice::Draw2DLine(SceneNode* Frame, vec4 Color, uint32_t LineFl
 		uint32_t* iptr = alloc.iptr;
 		uint32_t vpos = alloc.vpos;
 
+		auto Frame = CurrentFrame;
 		vptr[0] = { 0, vec3(RFX2 * P1.z * (P1.x - Frame->FX2), RFY2 * P1.z * (P1.y - Frame->FY2), P1.z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
 		vptr[1] = { 0, vec3(RFX2 * P2.z * (P2.x - Frame->FX2), RFY2 * P2.z * (P2.y - Frame->FY2), P2.z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
 
@@ -1465,7 +1561,7 @@ void WebGLRenderDevice::Draw2DLine(SceneNode* Frame, vec4 Color, uint32_t LineFl
 	}
 }
 
-void WebGLRenderDevice::Draw2DPoint(SceneNode* Frame, vec4 Color, uint32_t LineFlags, float X1, float Y1, float X2, float Y2, float Z)
+void WebGLRenderDevice::Draw2DPoint(vec4 Color, uint32_t LineFlags, float X1, float Y1, float X2, float Y2, float Z)
 {
 	bool occlude = !!(LineFlags & LINE_DepthCued);
 	SetPipeline(&ScenePass.PointPipeline[occlude]);
@@ -1479,6 +1575,7 @@ void WebGLRenderDevice::Draw2DPoint(SceneNode* Frame, vec4 Color, uint32_t LineF
 		uint32_t* iptr = alloc.iptr;
 		uint32_t vpos = alloc.vpos;
 
+		auto Frame = CurrentFrame;
 		vptr[0] = { 0, vec3(RFX2 * Z * (X1 - Frame->FX2 - 0.5f), RFY2 * Z * (Y1 - Frame->FY2 - 0.5f), Z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
 		vptr[1] = { 0, vec3(RFX2 * Z * (X2 - Frame->FX2 + 0.5f), RFY2 * Z * (Y1 - Frame->FY2 - 0.5f), Z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
 		vptr[2] = { 0, vec3(RFX2 * Z * (X2 - Frame->FX2 + 0.5f), RFY2 * Z * (Y2 - Frame->FY2 + 0.5f), Z), vec2(0.0f), vec2(0.0f), vec2(0.0f), vec2(0.0f), color };
@@ -1492,6 +1589,15 @@ void WebGLRenderDevice::Draw2DPoint(SceneNode* Frame, vec4 Color, uint32_t LineF
 		iptr[5] = vpos + 3;
 
 		UseVertices(4, 6);
+	}
+}
+
+void WebGLRenderDevice::SetStencilRef(int reference)
+{
+	if (StencilRef != reference)
+	{
+		DrawBatches();
+		StencilRef = reference;
 	}
 }
 
@@ -1743,19 +1849,40 @@ void WebGLRenderDevice::SetBlendState(WebGLBlendState* blendState, const float* 
 	}
 }
 
-void WebGLRenderDevice::SetDepthStencilState(WebGLDepthStencilState* depthStencilState)
+void WebGLRenderDevice::SetDepthStencilState(WebGLDepthStencilState* depthStencilState, int stencilRef)
 {
-	if (StateCache.DepthStencilState == depthStencilState)
+	bool stateChanged = StateCache.DepthStencilState != depthStencilState;
+	bool refChanged = StateCache.StencilRef != stencilRef;
+	if (!stateChanged && !refChanged)
 		return;
-	StateCache.DepthStencilState = depthStencilState;
 
-	if (depthStencilState->desc.DepthEnable)
-		glEnable(GL_DEPTH_TEST);
-	else
-		glDisable(GL_DEPTH_TEST);
+	if (stateChanged)
+	{
+		StateCache.DepthStencilState = depthStencilState;
 
-	glDepthFunc(depthStencilState->desc.DepthFunc);
-	glDepthMask(depthStencilState->desc.DepthWriteMask ? GL_TRUE : GL_FALSE);
+		if (depthStencilState->desc.DepthEnable)
+			glEnable(GL_DEPTH_TEST);
+		else
+			glDisable(GL_DEPTH_TEST);
+
+		glDepthFunc(depthStencilState->desc.DepthFunc);
+		glDepthMask(depthStencilState->desc.DepthWriteMask ? GL_TRUE : GL_FALSE);
+
+		if (depthStencilState->desc.StencilEnable)
+		{
+			glEnable(GL_STENCIL_TEST);
+			glStencilOp(depthStencilState->desc.StencilFailOp, depthStencilState->desc.StencilDepthFailOp, depthStencilState->desc.StencilPassOp);
+		}
+		else
+		{
+			glDisable(GL_STENCIL_TEST);
+		}
+	}
+
+	if (depthStencilState->desc.StencilEnable && (stateChanged || refChanged))
+		glStencilFunc(depthStencilState->desc.StencilFunc, stencilRef, depthStencilState->desc.StencilMask);
+
+	StateCache.StencilRef = stencilRef;
 }
 
 void WebGLRenderDevice::SetRasterizerState(WebGLRasterizerState* rasterizerState)
@@ -1908,7 +2035,7 @@ void WebGLRenderDevice::DrawEntry(const DrawBatchEntry& entry)
 	SetSamplers(0, 4, samplers);
 	SetTextures(0, 4, views);
 	SetBlendState(entry.Pipeline->BlendState.get(), entry.BlendConstants);
-	SetDepthStencilState(entry.Pipeline->DepthStencilState.get());
+	SetDepthStencilState(entry.Pipeline->DepthStencilState.get(), StencilRef);
 
 	glDrawElements(entry.Pipeline->PrimitiveTopology, (GLsizei)icount, GL_UNSIGNED_INT, (void*)(entry.SceneIndexStart * sizeof(uint32_t)));
 	Stats.DrawCalls++;

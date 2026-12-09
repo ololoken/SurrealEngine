@@ -8,6 +8,70 @@
 #include <mutex>
 #include <algorithm>
 
+#ifdef __EMSCRIPTEN__
+// libasound's public names for these four calls are .symver aliases. wasm-ld
+// keeps only the __-prefixed definitions, so provide the names asoundlib.h declares.
+extern "C" {
+int __snd_pcm_hw_params_set_rate_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir);
+int __snd_pcm_hw_params_get_period_size(const snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val, int* dir);
+int __snd_pcm_hw_params_set_period_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val, int* dir);
+int __snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val);
+
+int snd_pcm_hw_params_set_rate_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, unsigned int* val, int* dir)
+{
+	return __snd_pcm_hw_params_set_rate_near(pcm, params, val, dir);
+}
+
+int snd_pcm_hw_params_get_period_size(const snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val, int* dir)
+{
+	return __snd_pcm_hw_params_get_period_size(params, val, dir);
+}
+
+int snd_pcm_hw_params_set_period_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val, int* dir)
+{
+	return __snd_pcm_hw_params_set_period_size_near(pcm, params, val, dir);
+}
+
+int snd_pcm_hw_params_set_buffer_size_near(snd_pcm_t* pcm, snd_pcm_hw_params_t* params, snd_pcm_uframes_t* val)
+{
+	return __snd_pcm_hw_params_set_buffer_size_near(pcm, params, val);
+}
+}
+
+// dmix/dsnoop/direct are linked in with the static archive. They use System V
+// semaphores, which the browser libc does not provide. Those plugins cannot
+// share a device here; failing the call is enough for the objects to link.
+#include <errno.h>
+#include <sys/sem.h>
+
+extern "C" int semget(key_t key, int nsems, int semflg)
+{
+	(void)key;
+	(void)nsems;
+	(void)semflg;
+	errno = ENOSYS;
+	return -1;
+}
+
+extern "C" int semop(int semid, struct sembuf* sops, size_t nsops)
+{
+	(void)semid;
+	(void)sops;
+	(void)nsops;
+	errno = ENOSYS;
+	return -1;
+}
+
+extern "C" int semctl(int semid, int semnum, int cmd, ...)
+{
+	(void)semid;
+	(void)semnum;
+	(void)cmd;
+	errno = ENOSYS;
+	return -1;
+}
+#endif
+
 AlsaAudioPlayer::AlsaAudioPlayer(std::unique_ptr<AudioSource> audiosource) : source(std::move(audiosource))
 {
 	int rc = snd_pcm_open(&handle, "default", SND_PCM_STREAM_PLAYBACK, 0);

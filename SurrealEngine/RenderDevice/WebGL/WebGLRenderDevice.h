@@ -22,7 +22,7 @@
 // instead of being spread over #ifdefs:
 // - GL entry points are called directly (Emscripten links them), no gl_load
 // - always single-sampled: WebGL 2 has no multisample textures
-// - the scene framebuffer only has a color attachment; hit testing is not implemented
+// - the scene framebuffer has color and depth-stencil attachments; hit testing is not implemented
 //   (the desktop GL backend has its hit readback disabled as well)
 // - vertex/index data is staged in CPU memory and uploaded with glBufferSubData,
 //   as glMapBufferRange is not available in WebGL
@@ -86,12 +86,14 @@ public:
 	void Flush(bool AllowPrecache) override;
 	void Lock(vec4 FlashScale, vec4 FlashFog, vec4 ScreenClear, uint8_t* HitData, int* HitSize) override;
 	void Unlock(bool Blit) override;
-	void DrawComplexSurface(SceneNode* Frame, SurfaceInfo& Surface, SurfaceFacet& Facet) override;
-	void DrawGouraudPolygon(SceneNode* Frame, TextureInfo& Info, const GouraudVertex* Pts, int NumPts, uint32_t PolyFlags) override;
-	void DrawTile(SceneNode* Frame, TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags) override;
-	void Draw3DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags, vec3 OrigP, vec3 OrigQ) override;
-	void Draw2DLine(SceneNode* Frame, vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2) override;
-	void Draw2DPoint(SceneNode* Frame, vec4 Color, uint32_t LineFlags, float X1, float Y1, float X2, float Y2, float Z) override;
+	void DrawComplexSurface(SurfaceInfo& Surface, SurfaceFacet& Facet) override;
+	void DrawGouraudPolygon(TextureInfo& Info, const GouraudVertex* Pts, int NumPts, uint32_t PolyFlags) override;
+	void DrawStencilPolygon(StencilPolygonType type, const vec3* Pts, int NumPts) override;
+	void DrawTile(TextureInfo& Info, float X, float Y, float XL, float YL, float U, float V, float UL, float VL, float Z, vec4 Color, vec4 Fog, uint32_t PolyFlags) override;
+	void Draw3DLine(vec4 Color, uint32_t LineFlags, vec3 OrigP, vec3 OrigQ) override;
+	void Draw2DLine(vec4 Color, uint32_t LineFlags, vec3 P1, vec3 P2) override;
+	void Draw2DPoint(vec4 Color, uint32_t LineFlags, float X1, float Y1, float X2, float Y2, float Z) override;
+	void SetStencilRef(int reference) override;
 	void ClearZ() override;
 	void PushHit(const uint8_t* Data, int Count) override;
 	void PopHit(int Count, bool bForce) override;
@@ -149,12 +151,15 @@ public:
 		std::shared_ptr<WebGLRasterizerState> RasterizerState;
 		std::shared_ptr<WebGLFragmentShader> FragmentShader;
 		std::shared_ptr<WebGLFragmentShader> FragmentShaderAlphaTest;
+		std::shared_ptr<WebGLFragmentShader> FragmentShaderDepthClear;
 		std::shared_ptr<WebGLProgram> ShaderProgram;
 		std::shared_ptr<WebGLProgram> ShaderProgramAlphaTest;
+		std::shared_ptr<WebGLProgram> ShaderProgramDepthClear;
 		std::shared_ptr<WebGLSampler> Samplers[16];
 		ScenePipelineState Pipelines[33];
 		ScenePipelineState LinePipeline[2];
 		ScenePipelineState PointPipeline[2];
+		ScenePipelineState StencilPipelines[3];
 		float LODBias = 0.0f;
 	} ScenePass;
 
@@ -359,6 +364,7 @@ private:
 		bool HasBlendConstants = false;
 		float BlendConstants[4] = {};
 		const WebGLDepthStencilState* DepthStencilState = nullptr;
+		int StencilRef = -1;
 		const WebGLRasterizerState* RasterizerState = nullptr;
 		int ActiveUnit = -1;
 		GLuint VertexArray = Unknown;
@@ -371,7 +377,7 @@ private:
 	void SetViewport(const WebGLViewport& viewport);
 	void SetBufferData(GLenum target, GLenum usage, WebGLBuffer* buffer, const void* data, size_t size);
 	void SetBlendState(WebGLBlendState* blendState, const float* BlendConstants = nullptr);
-	void SetDepthStencilState(WebGLDepthStencilState* depthStencilState);
+	void SetDepthStencilState(WebGLDepthStencilState* depthStencilState, int stencilRef = 0);
 	void SetRasterizerState(WebGLRasterizerState* rasterizerState);
 	void SetUniformBuffers(int start, int count, WebGLBuffer** buffers);
 	void SetTextures(int start, int count, WebGLTexture** textures);
@@ -401,6 +407,8 @@ private:
 	std::vector<uint8_t> HitBuffer;
 
 	int ForceHitIndex = -1;
+
+	int StencilRef = 0;
 
 	bool IsLocked = false;
 	bool ActiveHdr = false;

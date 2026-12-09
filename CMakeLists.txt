@@ -1139,7 +1139,7 @@ source_group("Thirdparty\\dumb\\include\\internal" REGULAR_EXPRESSION "${CMAKE_C
 source_group("Thirdparty\\miniz" REGULAR_EXPRESSION "${CMAKE_CURRENT_SOURCE_DIR}/Thirdparty/miniz/.+")
 source_group("Thirdparty\\kissfft" REGULAR_EXPRESSION "${CMAKE_CURRENT_SOURCE_DIR}/Thirdparty/kissfft/.+")
 
-include_directories(SurrealEngine SurrealWidgets/include Thirdparty SurrealGPU/include Thirdparty/openmpt Thirdparty/openal-soft/include Thirdparty/miniz)
+include_directories(SurrealEngine SurrealWidgets/include Thirdparty SurrealGPU/include Thirdparty/openmpt Thirdparty/openal-soft/include Thirdparty/miniz deps/libasound2/include)
 
 if(NOT APPLE AND SDL2_FOUND)
 	include_directories(SurrealEngine ${SDL2_INCLUDE_DIRS})
@@ -1173,7 +1173,7 @@ elseif(EMSCRIPTEN)
 	# The desktop OpenGL backend (and its gl_load function loader) is replaced by the WebGL backend
 	list(FILTER SURREALCOMMON_SOURCES EXCLUDE REGEX "SurrealEngine/RenderDevice/OpenGL/")
 	list(APPEND SURREALCOMMON_SOURCES ${SURREALCOMMON_WEBGL_SOURCES})
-	set(SURREALCOMMON_LIBS ${SURREALCOMMON_LIBS} ${SURREALCOMMON_UNIX_LIBS} ${CMAKE_DL_LIBS} -lal)
+	set(SURREALCOMMON_LIBS ${SURREALCOMMON_LIBS} ${SURREALCOMMON_UNIX_LIBS} ${CMAKE_DL_LIBS} -lal ${CMAKE_CURRENT_SOURCE_DIR}/deps/libasound2/src/.libs/libasound.a)
 	set(THIRDPARTY_SOURCES ${THIRDPARTY_SOURCES} ${THIRDPARTY_UNIX_SOURCES})
 	add_definitions(-DUNIX -D_UNIX)
 	add_link_options(-sUSE_PTHREADS=0
@@ -1345,7 +1345,10 @@ if(APPLE)
 				"$<TARGET_BUNDLE_DIR:${bundle_target}>/Contents/Frameworks/libMoltenVK.dylib"
 		)
 	endforeach()
-else()
+elseif(CMAKE_CONFIGURATION_TYPES)
+	# Multi-config generators put the executable in a per-config directory, away from
+	# SurrealEngine.pk3. Single-config generators (Emscripten, Ninja, Makefiles) already
+	# emit it beside the pk3, and copy_if_different fails when source and destination match.
 	add_custom_command(TARGET SurrealEngine POST_BUILD
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different
 		"${CMAKE_BINARY_DIR}/SurrealEngine.pk3"
