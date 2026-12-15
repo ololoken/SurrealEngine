@@ -5,6 +5,8 @@
 
 void UClipWindow::InitWindow()
 {
+	bForceChildWidth() = true;
+	bForceChildHeight() = false;
 	UTabGroupWindow::InitWindow();
 }
 
@@ -37,10 +39,21 @@ void UClipWindow::ConfigurationChanged()
 			w = child->QueryPreferredWidth(h);
 		else if (!bForceChildWidth() && !bForceChildHeight())
 			child->QueryPreferredSize(w, h);
+		if (bFillWindow())
+		{
+			w = std::max(w, Width());
+			h = std::max(h, Height());
+		}
 		child->ConfigureChild(ChildPos.x, ChildPos.y, w, h);
 	}
 
 	UWindow::ConfigurationChanged();
+}
+
+bool UClipWindow::ChildRequestedReconfiguration(UWindow* childWin)
+{
+	ConfigurationChanged();
+	return true;
 }
 
 void UClipWindow::ForceChildSize(std::optional<bool> bNewForceChildWidth, std::optional<bool> bNewForceChildHeight)

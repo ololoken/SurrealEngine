@@ -14,7 +14,26 @@ void UListWindow::InitWindow()
 	lastIndex() = -1;
 	bMultiSelect() = true;
 	focusThickness() = 1.0f;
+	colMargin() = 2.0f; // What values do they default to?
+	rowMargin() = 1.0f;
+	columns.resize(1);
 	UWindow::InitWindow();
+}
+
+void UListWindow::WindowReady()
+{
+	UWindow::WindowReady();
+
+	if (GetFocusRow() == 0)
+	{
+		int rowId = IndexToRowId(0);
+		if (rowId > 0)
+		{
+			SetRow(rowId, true, true, false);
+			SetFocusRow(rowId, false, false);
+			DispatchListSelectionChanged();
+		}
+	}
 }
 
 int UListWindow::AddRow(const std::string& rowStr, std::optional<int> clientData)
@@ -37,6 +56,7 @@ int UListWindow::AddRow(const std::string& rowStr, std::optional<int> clientData
 		item.cells.push_back(rowStr.substr(start));
 	items.push_back(std::move(item));
 	itemsChanged = true;
+	AskParentForReconfigure();
 	return id;
 }
 
@@ -49,6 +69,10 @@ void UListWindow::DeleteAllRows()
 {
 	items.clear();
 	itemsChanged = true;
+	focusLine() = -1;
+	anchorLine() = -1;
+	lastIndex() = -1;
+	AskParentForReconfigure();
 	nextRowId = 1;
 }
 
@@ -59,12 +83,14 @@ void UListWindow::DeleteRow(int rowId)
 	{
 		items.erase(items.begin() + index);
 		itemsChanged = true;
+		AskParentForReconfigure();
 	}
 }
 
 void UListWindow::EnableAutoExpandColumns(std::optional<bool> bAutoExpand)
 {
 	bAutoExpandColumns() = bAutoExpand.has_value() ? bAutoExpand.value() : true;
+	itemsChanged = true;
 }
 
 void UListWindow::EnableAutoSort(std::optional<bool> bNewAutoSort)
@@ -139,8 +165,8 @@ std::string UListWindow::GetField(int rowId, int colIndex)
 
 void UListWindow::GetFieldMargins(float& marginWidth, float& marginHeight)
 {
-	// UNUSED from scripts.
-	LogUnimplemented("ListWindow.GetFieldMargins");
+	marginWidth = colMargin();
+	marginHeight = rowMargin();
 }
 
 float UListWindow::GetFieldValue(int rowId, int colIndex)
@@ -522,24 +548,7 @@ void UListWindow::ToggleRowSelection(int rowId)
 
 void UListWindow::CheckAutoExpandColumns()
 {
-#if 0 // even split
-	if (!bAutoExpandColumns())
-		return;
-
-	int count = 0;
-	for (Column& column : columns)
-	{
-		if (!column.hidden)
-			count++;
-	}
-
-	float w = Width();
-	float colw = w / count;
-	for (Column& column : columns)
-		column.width = colw;
-
-#else // tightest fit
-	if (!bAutoExpandColumns() || !itemsChanged)
+	if ((columns.size() > 1 && !bAutoExpandColumns()) || !itemsChanged)
 		return;
 
 	auto gc = GetGC();
@@ -551,25 +560,31 @@ void UListWindow::CheckAutoExpandColumns()
 	size_t i = 0;
 	for (Column& column : columns)
 	{
-		float width = 0.0f;
-		if (UFont* colFont = column.font ? column.font : font)
+		if (!column.hidden)
 		{
-			gc->SetFont(column.font);
-			for (const Item& item : items)
+			float width = 0.0f;
+			if (UFont* colFont = column.font ? column.font : font)
 			{
-				if (item.cells.size() > i)
+				gc->SetFont(colFont);
+				for (const Item& item : items)
 				{
-					float xExtent = 0.0f;
-					float yExtent = 0.0f;
-					gc->GetTextExtent(100000.0f, xExtent, yExtent, item.cells[i]);
-					width = std::max(width, xExtent);
+					if (item.cells.size() > i)
+					{
+						float xExtent = 0.0f;
+						float yExtent = 0.0f;
+						gc->GetTextExtent(100000.0f, xExtent, yExtent, item.cells[i]);
+						width = std::max(width, xExtent + 5.0f);
+					}
 				}
 			}
+			column.width = width;
 		}
-		column.width = width + margin * 2.0f;
+		else
+		{
+			column.width = 0.0f;
+		}
 		i++;
 	}
-#endif
 }
 
 void UListWindow::ParentRequestedPreferredSize(bool bWidthSpecified, float& preferredWidth, bool bHeightSpecified, float& preferredHeight)
@@ -592,6 +607,7 @@ void UListWindow::ParentRequestedPreferredSize(bool bWidthSpecified, float& pref
 				lineHeight = std::max((float)colFont->GetGlyph('X').VSize + 2, lineHeight);
 			}
 		}
+		lineHeight += rowMargin();
 		preferredHeight = items.size() * lineHeight;
 	}
 	preferredWidth += columns.size();
@@ -616,18 +632,21 @@ void UListWindow::DrawWindow(UGC* gc)
 			lineHeight = std::max((float)colFont->GetGlyph('X').VSize + 2, lineHeight);
 		}
 	}
-
+	lineHeight += rowMargin();
 	lineSize() = lineHeight;
+
 	float margin = colMargin();
 
 	gc->bWordWrap() = false;
 
-	float y = 0.0f;
+	float y = rowMargin();
 	int lineIndex = 0;
 	for (auto& item : items)
 	{
+		bool overrideColor = false;
 		if (lineIndex == focusLine())
 		{
+			overrideColor = true;
 			gc->SetTextColor(highlightTextColor);
 			gc->SetTileColor(focusColor());
 			if (focusTexture())
@@ -636,6 +655,7 @@ void UListWindow::DrawWindow(UGC* gc)
 
 		if (item.selected)
 		{
+			overrideColor = true;
 			float t = focusThickness();
 			gc->SetTextColor(highlightTextColor);
 			gc->SetTileColor(highlightColor());
@@ -655,7 +675,7 @@ void UListWindow::DrawWindow(UGC* gc)
 			{
 				if (UFont* colFont = col.font ? col.font : font)
 				{
-					if (!item.selected)
+					if (!overrideColor)
 						gc->SetTextColor(col.color ? *col.color : TextColor());
 					gc->SetFont(colFont);
 					gc->SetAlignments((uint8_t)col.align, (uint8_t)EVAlign::Center);
