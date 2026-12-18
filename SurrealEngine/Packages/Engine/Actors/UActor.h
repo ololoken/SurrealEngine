@@ -454,7 +454,7 @@ public:
 	// Unreal 227 - Perform a single line check with this actor
 	bool TraceThisActor(vec3& TraceEnd, vec3 TraceStart, vec3* HitLocation, vec3* HitNormal, std::optional<vec3> Extent);
 
-	CollisionHit TryMove(const vec3& delta, bool dryRun = false, bool isOwnBaseBlocking = true);
+	CollisionHit TryMove(vec3 delta, bool dryRun = false, bool isOwnBaseBlocking = true);
 	CollisionHit TryMoveSmooth(const vec3& delta);
 	bool Move(const vec3& delta);
 	bool MoveSmooth(const vec3& delta);
@@ -601,16 +601,16 @@ public:
 	// Tweening animation state
 	struct
 	{
-		int V0 = 0;
-		int V1 = 0;
+		int Frame0 = 0;
+		int Frame1 = 0;
 		float T = -1.0f;
 	} TweenFromAnimFrame;
 
 	// Tweening blend animation state (per slot)
 	struct
 	{
-		int V0 = 0;
-		int V1 = 0;
+		int Frame0 = 0;
+		int Frame1 = 0;
 		float T = -1.0f;
 	} TweenFromBlendAnimFrame[4];
 
