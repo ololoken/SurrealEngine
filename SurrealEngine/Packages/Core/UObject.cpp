@@ -46,7 +46,7 @@ void UObject::LoadNow()
 
 			if (auto c = UObject::TryCast<UClass>(this))
 			{
-				PropertyData.Init(c);
+				PropertyData.Init(c, this);
 				SetObject("Outer", info->Outer);
 				SetObject("Class", Class);
 				SetName("Name", Name);
@@ -119,7 +119,7 @@ void UObject::Load(ObjectStream* stream)
 
 	if (!UObject::TryCast<UClass>(this))
 	{
-		PropertyData.Init(Class);
+		PropertyData.Init(Class, this);
 		PropertyData.Load(stream);
 		if (Class && !Class->Properties.empty())
 		{
@@ -404,9 +404,13 @@ bool UObject::IsEventEnabled(EventName name) const
 		}
 
 		// Maybe the class has a function for our probe?
-		if ((Class->ProbeMask & (1ULL << nameIndex)) != 0)
+		for (UClass* curClass = Class; curClass; curClass = static_cast<UClass*>(curClass->BaseStruct))
 		{
-			foundProbe = true;
+			if ((curClass->ProbeMask & (1ULL << nameIndex)) != 0)
+			{
+				foundProbe = true;
+				break;
+			}
 		}
 
 		if (!foundProbe)
@@ -487,6 +491,13 @@ void UObject::GotoState(NameString stateName, const NameString& labelName)
 			}
 		}
 	}
+
+	// To do: debugger should be able to do this
+	/*if (Name.ToString().find("Skaarj") != std::string::npos)
+	{
+		LogMessage("Goto state: " + stateName.ToString() + "(" + labelName.ToString() + ")");
+		LogMessage(Frame::GetCallstack());
+	}*/
 
 	UState* newState = nullptr;
 
@@ -572,7 +583,7 @@ void PropertyDataBlock::Reset()
 	Class = nullptr;
 }
 
-void PropertyDataBlock::Init(UClass* cls)
+void PropertyDataBlock::Init(UClass* cls, UObject* instance)
 {
 	Reset();
 
@@ -593,19 +604,36 @@ void PropertyDataBlock::Init(UClass* cls)
 		{
 			// This is an object instance.
 			// Copy all properties over from the class default block.
-			prop->CopyConstructArray(Ptr(prop), cls->PropertyData.Ptr(prop));
+			if (prop->DataOffset.DataOffset < 0)
+				prop->CopyArray(Ptr(prop), cls->PropertyData.Ptr(prop));
+			else
+				prop->CopyConstructArray(Ptr(prop), cls->PropertyData.Ptr(prop));
 		}
 		else
 		{
 			// This is a default block.
 			// If the property comes from the base class, copy its value over from its default block.
 			// Otherwise this is a new property for this class, which we default (zero) initialize.
-			if (cls->BaseStruct && prop->DataOffset.DataOffset < cls->BaseStruct->PropertyData.Size)
-				prop->CopyConstructArray(Ptr(prop), cls->BaseStruct->PropertyData.Ptr(prop));
+			if (prop->DataOffset.DataOffset < 0)
+			{
+				// Native property
+				// To do: we don't know if it comes from the base class
+				if (cls->BaseStruct/* && -prop->DataOffset.DataOffset < (ptrdiff_t)cls->BaseStruct->PropertyData.Size*/)
+					prop->CopyArray(Ptr(prop), cls->BaseStruct->PropertyData.Ptr(prop));
+			}
 			else
-				prop->ConstructArray(Ptr(prop));
+			{
+				// Unrealscript property
+				if (cls->BaseStruct && prop->DataOffset.DataOffset < (ptrdiff_t)cls->BaseStruct->PropertyData.Size)
+					prop->CopyConstructArray(Ptr(prop), cls->BaseStruct->PropertyData.Ptr(prop));
+				else
+					prop->ConstructArray(Ptr(prop));
+			}
 		}
 	}
+
+	// Place the pointer to the c++ instance of the object where ObjectInternal is located
+	*static_cast<UObject**>(Data) = instance;
 }
 
 void PropertyDataBlock::Load(ObjectStream* stream)
